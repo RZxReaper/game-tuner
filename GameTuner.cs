@@ -25,7 +25,7 @@ static class Tuner {
         new[] { @"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled" } };
     // One file per saved value; a missing file means the value did not exist before.
     static readonly string BackupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"GameTuner\backup");
-    static readonly string[] Games = { "ZenlessZoneZero", "Overwatch", "Polaris-Win64-Shipping" };  // Polaris = Tekken 8's game process ("TEKKEN 8.exe" is only its launcher)
+    static readonly string[] Games = { "ZenlessZoneZero", "Overwatch", "Polaris-Win64-Shipping", "deadlock" };  // Polaris = Tekken 8's game process ("TEKKEN 8.exe" is only its launcher)
     // Background apps worth closing before a match; true = ticked by default.
     public static readonly KeyValuePair<string, bool>[] Closable = {
         P("Rainmeter", true), P("Lively", true), P("Overwolf", true), P("figma_agent", true), P("Notion", true), P("ms-teams", true),
@@ -178,7 +178,7 @@ static class Tuner {
                 log.Add(p.ProcessName + ": " + (on ? "P-cores, High priority" : "all cores, Normal"));
             } catch (Exception ex) { log.Add(p.ProcessName + ": blocked (" + ex.Message + ") - anti-cheat may protect it"); }
         }
-        if (log.Count == 0) log.Add("No game running - start ZZZ, Overwatch or Tekken 8 first.");
+        if (log.Count == 0) log.Add("No game running - start ZZZ, Overwatch, Tekken 8 or Deadlock first.");
         if (Masks[1] != 0) {
             var moved = new SortedSet<string>();
             foreach (var n in ToECores) foreach (var p in Process.GetProcessesByName(n)) {
