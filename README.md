@@ -4,7 +4,7 @@ Gaming tweaks for an HP Victus 15 (i5-13420H, RTX 4050), in a dark Windows 98 lo
 
 - **game.cfg**: Overwatch on the RTX 4050, Xbox Game Bar recording off, Overwatch FPS cap. Undo restores the originals from a one-time backup.
 - **cpu_profile.pwr**: Max FPS / Cool / Stock power profiles, on a copy of Balanced (plugged-in only).
-- **pinning.exe**: pins ZZZ, Overwatch, Tekken 8, Deadlock and any running app you pick from the list to the P-cores and pushes background apps onto the E-cores.
+- **pinning.exe**: pins ZZZ, Overwatch, Tekken 8, Deadlock and any open app you pick from the list to the P-cores and pushes background apps onto the E-cores.
 - **close_before_playing.bat**: closes the ticked background apps.
 - **Check temps**: CPU and GPU temperature and load.
 

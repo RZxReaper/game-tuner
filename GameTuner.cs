@@ -81,7 +81,8 @@ static class Tuner {
         if (CpuValues(false, 3700)["MaxMhzP"] != 3700 || CpuValues(true, 3700)["MaxMhzP"] != 0) fails.Add("CpuValues");
         var live = ReadCoreMasks();
         if (live[2] == 0) fails.Add("ReadCoreMasks");
-        if (!RunningApps().Contains(Process.GetCurrentProcess().ProcessName)) fails.Add("RunningApps");
+        var apps = RunningApps();
+        if (apps.Contains("csrss") || apps.Contains("TextInputHost")) fails.Add("RunningApps lists system processes");
         // Pin twice then Unpin must bring back a non-Normal original (like Discord's AboveNormal helpers), not Normal.
         var me = Process.GetCurrentProcess(); long aff0 = (long)me.ProcessorAffinity; var pins = new Dictionary<string, string>();
         me.PriorityClass = ProcessPriorityClass.AboveNormal; me.Refresh();
@@ -229,9 +230,14 @@ static class Tuner {
         return string.Join("\r\n", log);
     }
 
-    public static object[] RunningApps() { // this session only, so services and system processes stay out of the list
-        int me = Process.GetCurrentProcess().SessionId;
-        return Process.GetProcesses().Where(p => p.SessionId == me).Select(p => p.ProcessName)
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+    // Cloaked windows exist but are not shown (input panel, suspended Store apps, frame hosts), so they are not apps you are running.
+    static bool Shown(IntPtr h) { int cloaked; return h != IntPtr.Zero && (DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0 || cloaked == 0); }
+
+    // Applications only: processes in this session with a shown main window (what Task Manager calls Apps), minus Game Tuner itself.
+    public static object[] RunningApps() {
+        var self = Process.GetCurrentProcess();
+        return Process.GetProcesses().Where(p => p.SessionId == self.SessionId && p.Id != self.Id && Shown(p.MainWindowHandle)).Select(p => p.ProcessName)
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Cast<object>().ToArray();
     }
 
