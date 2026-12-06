@@ -81,6 +81,7 @@ static class Tuner {
         if (CpuValues(false, 3700)["MaxMhzP"] != 3700 || CpuValues(true, 3700)["MaxMhzP"] != 0) fails.Add("CpuValues");
         var live = ReadCoreMasks();
         if (live[2] == 0) fails.Add("ReadCoreMasks");
+        if (!RunningApps().Contains(Process.GetCurrentProcess().ProcessName)) fails.Add("RunningApps");
         File.WriteAllText(Path.Combine(Path.GetTempPath(), "GameTuner-selftest.txt"),
             fails.Count == 0 ? string.Format("self-test OK (P 0x{0:X}, E 0x{1:X})", live[0], live[1]) : "FAILED: " + string.Join(", ", fails));
         return fails.Count;
@@ -169,9 +170,11 @@ static class Tuner {
         return "Back on stock Balanced plan.";
     }
 
-    public static string SetPinning(bool on) {
+    // pick = an extra running app chosen in the UI (null = games only); it gets the same P-core treatment as the games.
+    // shortcut: Unpin resets to Normal priority, which is wrong for the rare app that starts elsewhere (e.g. dwm); remember the original if that bites.
+    public static string SetPinning(bool on, string pick) {
         var log = new List<string>();
-        foreach (var g in Games) foreach (var p in Process.GetProcessesByName(g)) {
+        foreach (var g in pick == null ? Games : Games.Concat(new[] { pick }).Distinct()) foreach (var p in Process.GetProcessesByName(g)) {
             try {
                 p.ProcessorAffinity = new IntPtr(on ? Masks[0] : Masks[2]);
                 p.PriorityClass = on ? ProcessPriorityClass.High : ProcessPriorityClass.Normal;
@@ -181,7 +184,7 @@ static class Tuner {
         if (log.Count == 0) log.Add("No game running - start ZZZ, Overwatch, Tekken 8 or Deadlock first.");
         if (Masks[1] != 0) {
             var moved = new SortedSet<string>();
-            foreach (var n in ToECores) foreach (var p in Process.GetProcessesByName(n)) {
+            foreach (var n in ToECores.Where(x => x != pick)) foreach (var p in Process.GetProcessesByName(n)) {
                 try {
                     p.ProcessorAffinity = new IntPtr(on ? Masks[1] : Masks[2]);
                     p.PriorityClass = on ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
@@ -191,6 +194,12 @@ static class Tuner {
             if (moved.Count > 0) log.Add("Background -> " + (on ? "E-cores, BelowNormal: " : "all cores, Normal: ") + string.Join(", ", moved));
         }
         return string.Join("\r\n", log);
+    }
+
+    public static object[] RunningApps() { // this session only, so services and system processes stay out of the list
+        int me = Process.GetCurrentProcess().SessionId;
+        return Process.GetProcesses().Where(p => p.SessionId == me).Select(p => p.ProcessName)
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Cast<object>().ToArray();
     }
 
     public static string CloseApps(IEnumerable<string> names) {
@@ -270,10 +279,21 @@ class TunerForm : Form {
         AddButton("Cool", 162, y + 30, 136, () => Tuner.SetCpuProfile(Tuner.CpuValues(false, (int)mhz.Value), "Cool"));
         AddButton("Stock", 302, y + 30, 136, Tuner.RestoreCpuProfile);
 
-        y = AddWindow("pinning.exe", 230, 102);
-        AddLabel("Redo after each game launch.", y + 2, Dim);
-        AddButton("Pin game to P-cores", 22, y + 30, 206, () => Tuner.SetPinning(true));
-        AddButton("Unpin", 232, y + 30, 206, () => Tuner.SetPinning(false));
+        y = AddWindow("pinning.exe (redo after each launch)", 230, 102);
+        AddLabel("Also pin:", y + 2, Ink);
+        const string none = "(games only)";
+        var pick = new ComboBox { Location = new Point(124, y), Width = 312, DropDownStyle = ComboBoxStyle.DropDownList,
+                                  FlatStyle = FlatStyle.Flat, BackColor = Well, ForeColor = Ink, MaxDropDownItems = 20 };
+        pick.Items.Add(none); pick.SelectedIndex = 0;
+        pick.DropDown += delegate {  // refill on open so the list is what is running now
+            var keep = pick.SelectedItem;
+            pick.Items.Clear(); pick.Items.Add(none); pick.Items.AddRange(Tuner.RunningApps());
+            pick.SelectedItem = keep; if (pick.SelectedIndex < 0) pick.SelectedIndex = 0;
+        };
+        AddWell(pick);
+        Func<string> picked = () => pick.SelectedIndex > 0 ? (string)pick.SelectedItem : null;
+        AddButton("Pin to P-cores", 22, y + 30, 206, () => Tuner.SetPinning(true, picked()));
+        AddButton("Unpin", 232, y + 30, 206, () => Tuner.SetPinning(false, picked()));
 
         y = AddWindow("close_before_playing.bat", 340, 190);
         var apps = new CheckedListBox { Location = new Point(24, y + 2), Size = new Size(412, 112), CheckOnClick = true,
