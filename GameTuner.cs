@@ -82,6 +82,13 @@ static class Tuner {
         var live = ReadCoreMasks();
         if (live[2] == 0) fails.Add("ReadCoreMasks");
         if (!RunningApps().Contains(Process.GetCurrentProcess().ProcessName)) fails.Add("RunningApps");
+        // Pin twice then Unpin must bring back a non-Normal original (like Discord's AboveNormal helpers), not Normal.
+        var me = Process.GetCurrentProcess(); long aff0 = (long)me.ProcessorAffinity; var pins = new Dictionary<string, string>();
+        me.PriorityClass = ProcessPriorityClass.AboveNormal; me.Refresh();
+        Apply(me, true, live[0], ProcessPriorityClass.High, pins); me.Refresh(); Apply(me, true, live[0], ProcessPriorityClass.High, pins); me.Refresh();
+        bool restored = Apply(me, false, 0, ProcessPriorityClass.Normal, pins); me.Refresh();
+        if (!restored || me.PriorityClass != ProcessPriorityClass.AboveNormal || (long)me.ProcessorAffinity != aff0 || pins.Count != 0) fails.Add("Pin restore");
+        if (Apply(me, false, 0, ProcessPriorityClass.Normal, pins)) fails.Add("Unpin of a never-pinned process");
         File.WriteAllText(Path.Combine(Path.GetTempPath(), "GameTuner-selftest.txt"),
             fails.Count == 0 ? string.Format("self-test OK (P 0x{0:X}, E 0x{1:X})", live[0], live[1]) : "FAILED: " + string.Join(", ", fails));
         return fails.Count;
@@ -170,29 +177,55 @@ static class Tuner {
         return "Back on stock Balanced plan.";
     }
 
+    // Original affinity + priority of every process we pinned, so Unpin is a true undo even after Game Tuner restarts.
+    // Keyed by pid + start time, because pids get reused. One line per process: "pid:ticks affinity priority".
+    static readonly string PinFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"GameTuner\pinned.txt");
+    static Dictionary<string, string> LoadPins() {
+        var d = new Dictionary<string, string>();
+        if (File.Exists(PinFile)) foreach (var l in File.ReadAllLines(PinFile)) { int i = l.IndexOf(' '); if (i > 0) d[l.Substring(0, i)] = l.Substring(i + 1); }
+        return d;
+    }
+    static void SavePins(Dictionary<string, string> saved) { // drops processes that have exited
+        var live = new HashSet<string>(Process.GetProcesses().Select(p => p.Id + ":"));
+        Directory.CreateDirectory(Path.GetDirectoryName(PinFile));
+        File.WriteAllLines(PinFile, saved.Where(kv => live.Contains(kv.Key.Substring(0, kv.Key.IndexOf(':') + 1))).Select(kv => kv.Key + " " + kv.Value));
+    }
+    // Pin: remember the original once (a second Pin must not record the pinned state), then set. Unpin: restore it.
+    // Returns false on Unpin for a process we never pinned; it is left alone.
+    static bool Apply(Process p, bool on, long mask, ProcessPriorityClass pri, Dictionary<string, string> saved) {
+        string key = p.Id + ":" + p.StartTime.Ticks, orig;
+        if (on) {
+            if (!saved.ContainsKey(key)) saved[key] = (long)p.ProcessorAffinity + " " + (int)p.PriorityClass;
+            p.ProcessorAffinity = new IntPtr(mask); p.PriorityClass = pri;
+            return true;
+        }
+        if (!saved.TryGetValue(key, out orig)) return false;
+        var v = orig.Split(' ');
+        p.ProcessorAffinity = new IntPtr(long.Parse(v[0])); p.PriorityClass = (ProcessPriorityClass)int.Parse(v[1]);
+        saved.Remove(key);
+        return true;
+    }
+
     // pick = an extra running app chosen in the UI (null = games only); it gets the same P-core treatment as the games.
-    // shortcut: Unpin resets to Normal priority, which is wrong for the rare app that starts elsewhere (e.g. dwm); remember the original if that bites.
     public static string SetPinning(bool on, string pick) {
+        var saved = LoadPins();
         var log = new List<string>();
         foreach (var g in pick == null ? Games : Games.Concat(new[] { pick }).Distinct()) foreach (var p in Process.GetProcessesByName(g)) {
             try {
-                p.ProcessorAffinity = new IntPtr(on ? Masks[0] : Masks[2]);
-                p.PriorityClass = on ? ProcessPriorityClass.High : ProcessPriorityClass.Normal;
-                log.Add(p.ProcessName + ": " + (on ? "P-cores, High priority" : "all cores, Normal"));
-            } catch (Exception ex) { log.Add(p.ProcessName + ": blocked (" + ex.Message + ") - anti-cheat may protect it"); }
+                bool done = Apply(p, on, Masks[0], ProcessPriorityClass.High, saved);
+                log.Add(p.ProcessName + ": " + (on ? "P-cores, High priority" : done ? "back to its original cores and priority" : "not pinned by Game Tuner, left as is"));
+            } catch (Exception ex) { log.Add(p.ProcessName + ": blocked (" + ex.Message + ") - protected by Windows or anti-cheat"); }
         }
         if (log.Count == 0) log.Add("No game running - start ZZZ, Overwatch, Tekken 8 or Deadlock first.");
         if (Masks[1] != 0) {
             var moved = new SortedSet<string>();
             foreach (var n in ToECores.Where(x => x != pick)) foreach (var p in Process.GetProcessesByName(n)) {
-                try {
-                    p.ProcessorAffinity = new IntPtr(on ? Masks[1] : Masks[2]);
-                    p.PriorityClass = on ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
-                    moved.Add(p.ProcessName);
-                } catch { }  // some helpers exit or deny access mid-loop; skipping them is fine
+                try { if (Apply(p, on, Masks[1], ProcessPriorityClass.BelowNormal, saved)) moved.Add(p.ProcessName); }
+                catch { }  // some helpers exit or deny access mid-loop; skipping them is fine
             }
-            if (moved.Count > 0) log.Add("Background -> " + (on ? "E-cores, BelowNormal: " : "all cores, Normal: ") + string.Join(", ", moved));
+            if (moved.Count > 0) log.Add("Background -> " + (on ? "E-cores, BelowNormal: " : "original cores and priority: ") + string.Join(", ", moved));
         }
+        SavePins(saved);
         return string.Join("\r\n", log);
     }
 
